@@ -30,7 +30,7 @@ import function as func
 from discord.ext import commands
 
 from voicelink import MongoDBHandler, Config
-from voicelink.utils import TempCtx
+from voicelink.utils import ExponentialBackoff, TempCtx
 
 class Listeners(commands.Cog):
     """Music Cog."""
@@ -38,17 +38,44 @@ class Listeners(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.voicelink = voicelink.NodePool()
+        self._bg_tasks: list[asyncio.Task] = []
 
-        bot.loop.create_task(self.start_nodes())
-        bot.loop.create_task(self.restore_last_session_players())
-        
-    async def start_nodes(self) -> None:
-        """Connect and intiate nodes."""
-        for n in Config().nodes.values():
+    async def cog_load(self) -> None:
+        self._bg_tasks.append(asyncio.create_task(self.start_nodes()))
+        self._bg_tasks.append(asyncio.create_task(self.restore_last_session_players()))
+
+    async def cog_unload(self) -> None:
+        for task in self._bg_tasks:
+            if not task.done():
+                task.cancel()
+        self._bg_tasks.clear()
+
+    async def _connect_node_with_retry(self, node_config: dict) -> None:
+        """Connect to a Lavalink node, retrying with exponential backoff until available."""
+        identifier = node_config.get("identifier", "UNKNOWN")
+        backoff = ExponentialBackoff(base=5)
+
+        while not self.bot.is_closed():
             try:
-                await self.voicelink.create_node(bot=self.bot, **n)
+                await self.voicelink.create_node(bot=self.bot, **node_config)
+                return
+            except voicelink.NodeCreationError:
+                return
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
-                func.logger.error(f'Node {n["identifier"]} is not able to connect! - Reason: {e}')
+                retry = backoff.delay()
+                func.logger.error(
+                    f"Node {identifier} is not able to connect! - Reason: {e}. Retrying in {round(retry)}s"
+                )
+                await asyncio.sleep(retry)
+
+    async def start_nodes(self) -> None:
+        """Connect and initiate nodes with startup retries."""
+        tasks = [asyncio.create_task(self._connect_node_with_retry(n)) for n in Config().nodes.values()]
+        self._bg_tasks.extend(tasks)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def restore_last_session_players(self) -> None:
         """Re-establish connections for players from the last session."""
@@ -56,6 +83,11 @@ class Listeners(commands.Cog):
         players = func.open_json(Config.LAST_SESSION_FILE_DIR)
         if not players:
             return
+
+        for _ in range(30):
+            if any(node.is_connected for node in voicelink.NodePool._nodes.values()):
+                break
+            await asyncio.sleep(1)
 
         for data in players:
             try:

@@ -387,21 +387,4 @@ class DebugView(discord.ui.View):
             except Exception:
                 pass
 
-        player_data = []
-        for identifier, node in voicelink.NodePool._nodes.items():
-            for guild_id, player in node._players.copy().items():
-                if player.guild.me is None or not player.guild.me.voice or not player.current:
-                    continue
-
-                player_data.append(player.data)
-                try:
-                    await player.teardown()
-                except Exception:
-                    pass
-
-        if os.path.exists(Config.LAST_SESSION_FILE_DIR):
-            os.remove(Config.LAST_SESSION_FILE_DIR)    
-
-        with open(Config.LAST_SESSION_FILE_DIR, "w", encoding="utf8") as f:
-            json.dump(player_data, f, ensure_ascii=False, indent=4)
         await interaction.client.close()

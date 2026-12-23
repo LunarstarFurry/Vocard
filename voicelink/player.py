@@ -655,9 +655,11 @@ class Player(VoiceProtocol):
         tracks: List[Track] = []
         _duplicate_tracks = [] if self.queue._allow_duplicate and duplicate else [track.uri for track in self.queue._queue]
         raw_tracks = raw_tracks[0] if isinstance(raw_tracks, List) and len(raw_tracks) == 1 else raw_tracks
+        is_list = isinstance(raw_tracks, List)
+        position = 0
 
         try:
-            if (is_list := isinstance(raw_tracks, List)):
+            if is_list:
                 for track in raw_tracks:
                     if track.uri in _duplicate_tracks:
                         continue
@@ -676,13 +678,14 @@ class Player(VoiceProtocol):
                 
         finally:
             if tracks:
-                if self.channel.members and len([m for m in self.channel.members if not m.bot]) > 0:
+                if self.channel and self.channel.members and len([m for m in self.channel.members if not m.bot]) > 0:
                     self._cancel_inactive_cleanup_timer()
                 if self.is_ipc_connected:
                     await self.send_ws({"op": "addTrack", "tracks": [track.track_id for track in tracks], "position": -1 if is_list else position}, tracks[0].requester)
 
                 self._logger.debug(f"Player in {self.guild.name}({self.guild.id}) has been added {len(tracks)} tracks into the queue.")
-                return len(tracks) if is_list else position
+
+        return (len(tracks) if is_list else position) if tracks else 0
     
     async def remove_track(self, index: int, index2: int = None, remove_target: Member = None, requester: Member = None) -> Dict[int, Track]:
         """Removes one or more tracks from the queue."""

@@ -27,8 +27,14 @@ WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 
+# Create non-root runtime user
+RUN useradd --create-home --shell /bin/bash vocard
+
 # Copy the application code
-COPY . .
+COPY --chown=vocard:vocard . .
+RUN chown -R vocard:vocard /app
+
+USER vocard
 
 # Expose HTTP health check port
 EXPOSE 8080

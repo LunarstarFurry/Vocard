@@ -22,6 +22,7 @@ SOFTWARE.
 """
 
 import discord
+import json
 import sys
 import os
 import aiohttp
@@ -31,7 +32,7 @@ import function as func
 
 from discord.ext import commands
 from logging.handlers import TimedRotatingFileHandler
-from voicelink import Config, LangHandler, MongoDBHandler, IPCClient, HealthServer, VoicelinkException
+from voicelink import Config, LangHandler, MongoDBHandler, IPCClient, HealthServer, NodePool, VoicelinkException
 from voicelink.utils import dispatch_message
 
 class Translator(discord.app_commands.Translator):
@@ -70,6 +71,7 @@ class Vocard(commands.Bot):
 
         self.ipc_client: IPCClient
         self.health_server: HealthServer | None = None
+        self._session_saved: bool = False
 
     async def on_message(self, message: discord.Message, /) -> None:
         # Ignore messages from bots or DMs
@@ -179,7 +181,36 @@ class Vocard(commands.Bot):
         bot_config.client_id = self.user.id
         LangHandler._local_langs.clear()
 
+    async def save_session_players(self) -> None:
+        """Persist active voice players to last-session.json before shutting down."""
+        if self._session_saved:
+            return
+        self._session_saved = True
+
+        player_data = []
+        for _, node in NodePool._nodes.items():
+            for _, player in node._players.copy().items():
+                if player.guild.me is None or not player.guild.me.voice or not player.current:
+                    continue
+
+                player_data.append(player.data)
+                try:
+                    await player.teardown()
+                except Exception:
+                    pass
+
+        try:
+            if os.path.exists(Config.LAST_SESSION_FILE_DIR):
+                os.remove(Config.LAST_SESSION_FILE_DIR)
+
+            if player_data:
+                with open(Config.LAST_SESSION_FILE_DIR, "w", encoding="utf-8") as f:
+                    json.dump(player_data, f, ensure_ascii=False, indent=4)
+        except Exception as e:
+            func.logger.error(f"Failed to save last session players: {e}")
+
     async def close(self) -> None:
+        await self.save_session_players()
         if self.health_server:
             try:
                 await self.health_server.stop()

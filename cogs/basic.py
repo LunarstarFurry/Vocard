@@ -57,7 +57,12 @@ async def nowplay(ctx: commands.Context, player: voicelink.Player):
     if upnext:
         embed.add_field(name=texts[1], value=upnext)
 
-    pbar = "".join(":radio_button:" if i == round(player.position // round(track.length // 15)) else "▬" for i in range(15))
+    if track.is_stream or not track.length or track.length < 15:
+        pbar = "▬" * 15
+    else:
+        step = max(1, round(track.length // 15))
+        pos_index = min(14, max(0, round(player.position // step)))
+        pbar = "".join(":radio_button:" if i == pos_index else "▬" for i in range(15))
     icon = ":red_circle:" if track.is_stream else (":pause_button:" if player.is_paused else ":arrow_forward:")
     embed.add_field(name="\u2800", value=f"{icon} {pbar} **[{format_ms(player.position)}/{track.formatted_length}]**", inline=False)
 
@@ -84,18 +89,24 @@ class Basic(commands.Cog):
             return []
 
         if current:
-            node = voicelink.NodePool.get_node()
-            if not node:
+            try:
+                node = voicelink.NodePool.get_node()
+                if not node:
+                    return []
+                tracks: list[voicelink.Track] = await node.get_tracks(current, requester=interaction.user)
+            except Exception:
                 return []
-            
-            tracks: list[voicelink.Track] = await node.get_tracks(current, requester=interaction.user)
             if not tracks:
                 return []
             
             if isinstance(tracks, voicelink.Playlist):
                 tracks = tracks.tracks
 
-            return [app_commands.Choice(name=truncate_string(f"🎵 [{track.formatted_length}] {track.author} - {track.title}", 100), value=track.uri) for track in tracks]
+            return [
+                app_commands.Choice(name=truncate_string(f"🎵 [{track.formatted_length}] {track.author} - {track.title}", 100), value=track.uri)
+                for track in tracks
+                if track.uri and len(track.uri) <= 100
+            ][:25]
         
         history = {track["identifier"]: track for track_id in reversed(await MongoDBHandler.get_user(interaction.user.id, d_type="history")) if (track := voicelink.Track.decode(track_id))["uri"]}
         return [app_commands.Choice(name=truncate_string(f"🕒 [{format_ms(track['length'])}] {track['author']} - {track['title']}", 100), value=track['uri']) for track in history.values() if len(track['uri']) <= 100][:25]
@@ -122,7 +133,7 @@ class Basic(commands.Cog):
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
     async def play(self, ctx: commands.Context, *, query: str, start: str = "0", end: str = "0") -> None:
         "Loads your input into the queue."
-        if isinstance(ctx, discord.Interaction) and not ctx.interaction.response.is_done():
+        if ctx.interaction and not ctx.interaction.response.is_done():
             await ctx.defer()
             
         player: voicelink.Player = ctx.guild.voice_client
@@ -131,9 +142,6 @@ class Basic(commands.Cog):
 
         if not player.is_user_join(ctx.author):
             return await send_localized_message(ctx, "voice.connection.notInChannel", ctx.author.mention, player.channel.mention, ephemeral=True)
-
-        if ctx.interaction:
-            await ctx.interaction.response.defer()
 
         tracks = await player.get_tracks(query, requester=ctx.author)
         if not tracks:
@@ -219,8 +227,8 @@ class Basic(commands.Cog):
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
     async def search(self, ctx: commands.Context, *, query: str, platform: str = Config().search_platform.name):
         "Searches your query and displays the results."
-        if isinstance(ctx, discord.Interaction) and not ctx.interaction.response.is_done():
-            await ctx.defer()
+        if ctx.interaction and not ctx.interaction.response.is_done():
+            await ctx.defer(ephemeral=True)
             
         player: voicelink.Player = ctx.guild.voice_client
         if not player:
@@ -265,7 +273,7 @@ class Basic(commands.Cog):
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
     async def playtop(self, ctx: commands.Context, *, query: str, start: str = "0", end: str = "0"):
         "Adds a song with the given url or query on the top of the queue."
-        if isinstance(ctx, discord.Interaction) and not ctx.interaction.response.is_done():
+        if ctx.interaction and not ctx.interaction.response.is_done():
             await ctx.defer()
         
         player: voicelink.Player = ctx.guild.voice_client
@@ -274,9 +282,6 @@ class Basic(commands.Cog):
 
         if not player.is_user_join(ctx.author):
             return await send_localized_message(ctx, "voice.connection.notInChannel", ctx.author.mention, player.channel.mention, ephemeral=True)
-        
-        if ctx.interaction:
-            await ctx.interaction.response.defer()
 
         tracks = await player.get_tracks(query, requester=ctx.author)
         if not tracks:
@@ -312,15 +317,15 @@ class Basic(commands.Cog):
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
     async def forceplay(self, ctx: commands.Context, *, query: str, start: str = "0", end: str = "0"):
         "Enforce playback using the given URL or query."
+        if ctx.interaction and not ctx.interaction.response.is_done():
+            await ctx.defer()
+
         player: voicelink.Player = ctx.guild.voice_client
         if not player:
             player = await voicelink.connect_channel(ctx)
 
         if not player.is_privileged(ctx.author):
             return await send_localized_message(ctx, "permissions.missingFunction", ephemeral=True)
-        
-        if ctx.interaction:
-            await ctx.interaction.response.defer()
             
         tracks = await player.get_tracks(query, requester=ctx.author)
         if not tracks:
@@ -367,7 +372,7 @@ class Basic(commands.Cog):
                 return await send_localized_message(ctx, "player.controls.pause.vote", ctx.author, len(player.pause_votes), required)
 
         await player.set_pause(True, ctx.author)
-        await send_localized_message(ctx, player.controls.pause.success, ctx.author)
+        await send_localized_message(ctx, "player.controls.pause.success", ctx.author)
 
     @commands.hybrid_command(name="resume", aliases=get_aliases("resume"))
     @commands.dynamic_cooldown(cooldown_check, commands.BucketType.guild)
@@ -435,7 +440,7 @@ class Basic(commands.Cog):
             return await send_localized_message(ctx, "player.errors.noPlayer", ephemeral=True)
 
         if not player.node._available:
-            return await send_localized_message(ctx, "player.errors.nodeReconnectode")
+            return await send_localized_message(ctx, "player.errors.nodeReconnect")
         
         if not player.is_privileged(ctx.author):
             if ctx.author in player.previous_votes:
